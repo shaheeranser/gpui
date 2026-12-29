@@ -10,6 +10,10 @@ case ${1:-} in
         export GPUI_MENU_MANUAL=1
         shift
         ;;
+    --plasma-host)
+        export GPUI_MENU_PLASMA_HOST_FILE
+        GPUI_MENU_PLASMA_HOST_FILE=$(realpath -m "${GPUI_MENU_PLASMA_HOST_FILE:-${2:?Pass a path for the host file}}")
+        ;;
 esac
 : "${1:?Pass the path to the patched set_menus binary}"
 demo=${1:-}
@@ -65,6 +69,14 @@ gnome-shell --headless --virtual-monitor=1120x760 --wayland --no-x11 --wayland-d
 shell_pid=$!
 pids+=("$shell_pid")
 gdbus wait --session --timeout 25 org.gpui.MenuFixture
+if [[ $demo == --plasma-host ]]; then
+    mkfifo "$state/control"
+    printf '%s\n%s\n%s\n' "$DBUS_SESSION_BUS_ADDRESS" "$XDG_RUNTIME_DIR/gpui-menu-gnome" "$state/control" > "$GPUI_MENU_PLASMA_HOST_FILE"
+    printf 'Outer GNOME compositor for Plasma is ready. Host file: %s\n' "$GPUI_MENU_PLASMA_HOST_FILE"
+    exec 3<>"$state/control"
+    read -r _ <&3
+    exit
+fi
 control() {
     local method=$1
     shift

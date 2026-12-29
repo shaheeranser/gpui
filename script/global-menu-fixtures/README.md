@@ -53,3 +53,48 @@ From a Wayland desktop with GTK 4 and PyGObject installed, run
 click **File → New Window**, then **File → New Tab**. The tab should appear
 in Window 2. Try **File → Close Tab**, **File → Close Window**, and
 **View → Grid**. Closing the viewer stops the private session.
+
+## Plasma Wayland
+
+The standard Plasma Global Menu widget discovers the normal GPUI example
+through KWin's Wayland appmenu protocol. Build the example from the GPUI
+checkout and launch the nested Plasma window from a Wayland desktop.
+
+```bash
+cargo build --locked -p gpui --example set_menus
+plasma_demo=$(realpath target/debug/examples/set_menus)
+bash "$fixtures/run-plasma.sh" --live "$plasma_demo"
+```
+
+The launcher uses the installed KWin Wayland and Plasma Shell when available.
+Set `GPUI_PLASMA_ROOT` to use a compatible extracted package tree containing
+`usr/bin/kwin_wayland` and `usr/bin/plasmashell`. The nested session uses a
+private bus and configuration. Its panel contains the standard Global Menu
+widget. The launcher prints the paths to the Wayland and D-Bus traces.
+
+Try the File commands in the top bar to create and close windows and tabs.
+The Plasma widget adds its own **Search** item on Wayland. It searches the
+active app's exported commands. The app's export contains the application
+menu, File, and View.
+
+In Plasma 6.8.4, selecting **View → Grid** changes the app's layout, but the
+reopened popup can still show the List checkmark. Plasma decides whether an
+action is checkable when it first creates the action. Its update handler
+ignores changes to that property. See
+[Plasma's importer in the 6.8.4 source package](https://kojipkgs.fedoraproject.org/packages/plasma-workspace/6.8.4/1.fc44/src/plasma-workspace-6.8.4-1.fc44.src.rpm).
+
+### Record Plasma on a virtual monitor
+
+In a first terminal, run
+`bash "$fixtures/run-gnome.sh" --plasma-host /tmp/gpui-plasma-host.$UID`
+to start the private outer compositor. In a second terminal, run
+`GPUI_MENU_PLASMA_HOST_FILE=/tmp/gpui-plasma-host.$UID bash "$fixtures/run-plasma.sh" "$plasma_demo"`.
+Copy the control FIFO's parent directory from the launcher into `state` in a
+third terminal.
+
+Send `capture name` to `"$state/control"` to capture the virtual monitor.
+Send `click X Y` to click at outer monitor coordinates, or use
+`python3 "$fixtures/click-plasma.py" "$state" X Y` to click at KWin's inner
+coordinates. Send `record` before an action and `stop` afterwards to save a
+clip. Send `done` to the Plasma FIFO and then to the outer FIFO listed on line
+3 of the host file to end both sessions.
