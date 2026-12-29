@@ -1,3 +1,5 @@
+#[cfg(all(test, any(feature = "wayland", feature = "x11")))]
+mod dbus_test;
 mod dispatcher;
 mod display_connection;
 mod keyboard;
