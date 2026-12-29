@@ -12,6 +12,9 @@ use gpui_platform::application;
 struct SetMenus {
     focus_handle: FocusHandle,
     window_number: usize,
+    tabs: Vec<usize>,
+    active_tab: usize,
+    next_tab: usize,
 }
 
 impl Render for SetMenus {
@@ -20,6 +23,21 @@ impl Render for SetMenus {
         div()
             .track_focus(&self.focus_handle)
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(cx.listener(|state, _: &NewTab, _, cx| {
+                state.tabs.push(state.next_tab);
+                state.next_tab += 1;
+                state.active_tab = state.tabs.len() - 1;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|state, _: &CloseTab, window, cx| {
+                if state.tabs.len() == 1 {
+                    window.remove_window();
+                    return;
+                }
+                state.tabs.remove(state.active_tab);
+                state.active_tab = state.active_tab.min(state.tabs.len() - 1);
+                cx.notify();
+            }))
             .size_full()
             .bg(rgb(0xf5f6fa))
             .text_color(rgb(0x25283b))
@@ -28,6 +46,26 @@ impl Render for SetMenus {
             .gap_4()
             .p_6()
             .child(format!("Window {}", self.window_number))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .children(self.tabs.iter().enumerate().map(|(index, tab_number)| {
+                        let selected = index == self.active_tab;
+                        div()
+                            .id(("tab", *tab_number))
+                            .cursor_pointer()
+                            .bg(rgb(if selected { 0xcdddfb } else { 0xffffff }))
+                            .rounded_md()
+                            .px_3()
+                            .py_1()
+                            .on_click(cx.listener(move |state, _, _, cx| {
+                                state.active_tab = index;
+                                cx.notify();
+                            }))
+                            .child(format!("Tab {tab_number}"))
+                    })),
+            )
             .child(div().text_xl().child(match mode {
                 ViewMode::List => "View mode: List",
                 ViewMode::Grid => "View mode: Grid",
@@ -63,13 +101,15 @@ fn run_example() {
         cx.set_global(ViewMode::List);
         cx.set_global(NextWindowNumber(1));
         cx.activate(true);
-        let [new_window, close_window, quit] = if cfg!(target_os = "macos") {
-            ["cmd-n", "cmd-shift-w", "cmd-q"]
+        let [new_window, new_tab, close_tab, close_window, quit] = if cfg!(target_os = "macos") {
+            ["cmd-n", "cmd-t", "cmd-w", "cmd-shift-w", "cmd-q"]
         } else {
-            ["ctrl-n", "ctrl-shift-w", "ctrl-q"]
+            ["ctrl-n", "ctrl-t", "ctrl-w", "ctrl-shift-w", "ctrl-q"]
         };
         cx.bind_keys([
             KeyBinding::new(new_window, NewWindow, None),
+            KeyBinding::new(new_tab, NewTab, None),
+            KeyBinding::new(close_tab, CloseTab, None),
             KeyBinding::new(close_window, CloseWindow, None),
             KeyBinding::new(quit, Quit, None),
         ]);
@@ -108,6 +148,9 @@ fn open_window(cx: &mut App) {
                 SetMenus {
                     focus_handle,
                     window_number,
+                    tabs: vec![1],
+                    active_tab: 0,
+                    next_tab: 2,
                 }
             })
         },
@@ -144,6 +187,9 @@ fn set_app_menus(cx: &App) {
         ]),
         Menu::new("File").items([
             MenuItem::action("New Window", NewWindow),
+            MenuItem::action("New Tab", NewTab),
+            MenuItem::separator(),
+            MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Close Window", CloseWindow),
         ]),
         Menu::new("View").items([
@@ -157,7 +203,15 @@ fn set_app_menus(cx: &App) {
 
 actions!(
     set_menus,
-    [CloseWindow, NewWindow, Quit, ShowList, ShowGrid]
+    [
+        CloseTab,
+        CloseWindow,
+        NewTab,
+        NewWindow,
+        Quit,
+        ShowList,
+        ShowGrid
+    ]
 );
 
 fn set_view_mode(mode: ViewMode, cx: &mut App) {
