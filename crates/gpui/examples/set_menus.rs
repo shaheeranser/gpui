@@ -4,24 +4,48 @@
 mod example_support;
 
 use gpui::{
-    App, Context, Global, Menu, MenuItem, SharedString, SystemMenuType, Window, WindowOptions,
-    actions, div, prelude::*,
+    App, Context, Global, Menu, MenuItem, SystemMenuType, TitlebarOptions, Window, WindowOptions,
+    actions, div, prelude::*, px, rgb,
 };
 use gpui_platform::application;
 
 struct SetMenus;
 
 impl Render for SetMenus {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mode = cx.global::<ViewMode>();
         div()
-            .flex()
-            .bg(gpui::white())
             .size_full()
-            .justify_center()
-            .items_center()
-            .text_xl()
-            .text_color(gpui::black())
-            .child("Set Menus Example")
+            .bg(rgb(0xf5f6fa))
+            .text_color(rgb(0x25283b))
+            .flex()
+            .flex_col()
+            .gap_4()
+            .p_6()
+            .child(div().text_xl().child(match mode {
+                ViewMode::List => "View mode: List",
+                ViewMode::Grid => "View mode: Grid",
+            }))
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .map(|cards| match mode {
+                        ViewMode::List => cards.flex_col(),
+                        ViewMode::Grid => cards.flex_wrap().max_w(px(380.)),
+                    })
+                    .children(["Saturn", "Mars", "Venus", "Neptune"].map(|planet| {
+                        div()
+                            .bg(rgb(0xffffff))
+                            .rounded_md()
+                            .p_3()
+                            .map(|card| match mode {
+                                ViewMode::List => card.w_full(),
+                                ViewMode::Grid => card.w(px(176.)).h(px(84.)),
+                            })
+                            .child(planet)
+                    })),
+            )
     }
 }
 
@@ -30,18 +54,28 @@ fn run_example() {
         if !example_support::load_fonts(cx) {
             return;
         }
-        cx.set_global(AppState::new());
-
-        // Bring the menu bar to the foreground (so you can see the menu bar)
+        cx.set_global(ViewMode::List);
         cx.activate(true);
-        // Register the `quit` function so it can be referenced
-        // by the `MenuItem::action` in the menu bar
-        cx.on_action(quit);
-        cx.on_action(toggle_check);
-        // Add menu items
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &ShowList, cx| set_view_mode(ViewMode::List, cx));
+        cx.on_action(|_: &ShowGrid, cx| set_view_mode(ViewMode::Grid, cx));
         set_app_menus(cx);
-        cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| SetMenus {}))
-            .detach_and_log_err(cx);
+        cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Set Menus Example".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            |_, cx| {
+                cx.new(|cx| {
+                    cx.observe_global::<ViewMode>(|_, cx| cx.notify()).detach();
+                    SetMenus
+                })
+            },
+        )
+        .detach_and_log_err(cx);
     });
 }
 
@@ -57,78 +91,33 @@ pub fn start() {
     run_example();
 }
 
-#[derive(PartialEq)]
 enum ViewMode {
     List,
     Grid,
 }
 
-impl ViewMode {
-    fn toggle(&mut self) {
-        *self = match self {
-            ViewMode::List => ViewMode::Grid,
-            ViewMode::Grid => ViewMode::List,
-        }
-    }
+impl Global for ViewMode {}
+
+fn set_app_menus(cx: &App) {
+    let mode = cx.global::<ViewMode>();
+    cx.set_menus([
+        Menu::new("Set Menus Example").items([
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Quit", Quit),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("List", ShowList).checked(matches!(mode, ViewMode::List)),
+            MenuItem::action("Grid", ShowGrid).checked(matches!(mode, ViewMode::Grid)),
+            MenuItem::separator(),
+            MenuItem::action("Disabled Item", ShowGrid).disabled(true),
+        ]),
+    ]);
 }
 
-impl Into<SharedString> for ViewMode {
-    fn into(self) -> SharedString {
-        match self {
-            ViewMode::List => "List",
-            ViewMode::Grid => "Grid",
-        }
-        .into()
-    }
-}
+actions!(set_menus, [Quit, ShowList, ShowGrid]);
 
-struct AppState {
-    view_mode: ViewMode,
-}
-
-impl AppState {
-    fn new() -> Self {
-        Self {
-            view_mode: ViewMode::List,
-        }
-    }
-}
-
-impl Global for AppState {}
-
-fn set_app_menus(cx: &mut App) {
-    let app_state = cx.global::<AppState>();
-    cx.set_menus([Menu::new("set_menus").items([
-        MenuItem::os_submenu("Services", SystemMenuType::Services),
-        MenuItem::separator(),
-        MenuItem::action("Disabled Item", ToggleCheck).disabled(true),
-        MenuItem::submenu(Menu::new("Disabled Submenu").disabled(true)),
-        MenuItem::separator(),
-        MenuItem::action("List Mode", ToggleCheck).checked(app_state.view_mode == ViewMode::List),
-        MenuItem::submenu(
-            Menu::new("Mode").items([
-                MenuItem::action(ViewMode::List, ToggleCheck)
-                    .checked(app_state.view_mode == ViewMode::List),
-                MenuItem::action(ViewMode::Grid, ToggleCheck)
-                    .checked(app_state.view_mode == ViewMode::Grid),
-            ]),
-        ),
-        MenuItem::separator(),
-        MenuItem::action("Quit", Quit),
-    ])]);
-}
-
-// Associate actions using the `actions!` macro (or `Action` derive macro)
-actions!(set_menus, [Quit, ToggleCheck]);
-
-// Define the quit function that is registered with the App
-fn quit(_: &Quit, cx: &mut App) {
-    println!("Gracefully quitting the application...");
-    cx.quit();
-}
-
-fn toggle_check(_: &ToggleCheck, cx: &mut App) {
-    let app_state = cx.global_mut::<AppState>();
-    app_state.view_mode.toggle();
+fn set_view_mode(mode: ViewMode, cx: &mut App) {
+    cx.set_global(mode);
     set_app_menus(cx);
 }
