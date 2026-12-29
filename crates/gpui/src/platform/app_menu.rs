@@ -1,4 +1,4 @@
-use crate::{Action, App, AppCell, KeyBinding, Platform, SharedString};
+use crate::{Action, AnyWindowHandle, App, AppCell, KeyBinding, Platform, SharedString};
 use std::rc::Rc;
 
 /// A native command's availability and preferred shortcut in the current focus context.
@@ -281,11 +281,7 @@ pub(crate) fn init_app_menus(platform: &dyn Platform, app: &Rc<AppCell>) {
             let app = app.upgrade()?;
             app.try_read(|cx| {
                 if let Some(handle) = cx.active_window() {
-                    let window = cx.windows.get(handle.window_id())?.as_ref()?;
-                    return Some(MenuCommandState {
-                        enabled: window.is_action_available(action, cx),
-                        binding: window.highest_precedence_binding_for_action(action),
-                    });
+                    return window_menu_command(cx, handle, action);
                 }
                 Some(MenuCommandState {
                     enabled: cx.has_global_action_listener(action),
@@ -302,6 +298,15 @@ pub(crate) fn init_app_menus(platform: &dyn Platform, app: &Rc<AppCell>) {
         }
     }));
 
+    platform.on_validate_window_app_menu_command(Box::new({
+        let app = Rc::downgrade(app);
+        move |window, action| {
+            app.upgrade()?
+                .try_read(|cx| window_menu_command(cx, window, action))
+                .ok()?
+        }
+    }));
+
     platform.on_app_menu_action(Box::new({
         let app = Rc::downgrade(app);
         move |action| {
@@ -310,6 +315,31 @@ pub(crate) fn init_app_menus(platform: &dyn Platform, app: &Rc<AppCell>) {
             }
         }
     }));
+
+    platform.on_window_app_menu_action(Box::new({
+        let app = Rc::downgrade(app);
+        move |window, action| {
+            if let Some(app) = app.upgrade() {
+                app.update(|cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        window.dispatch_action(action.boxed_clone(), cx);
+                    });
+                });
+            }
+        }
+    }));
+}
+
+fn window_menu_command(
+    cx: &App,
+    handle: AnyWindowHandle,
+    action: &dyn Action,
+) -> Option<MenuCommandState> {
+    let window = cx.windows.get(handle.window_id())?.as_ref()?;
+    Some(MenuCommandState {
+        enabled: window.is_action_available(action, cx),
+        binding: window.highest_precedence_binding_for_action(action),
+    })
 }
 
 #[cfg(test)]
@@ -367,6 +397,75 @@ mod tests {
             assert_eq!(state.enabled, index == 1);
             assert_eq!(state.binding.is_some(), index == 1);
         }
+    }
+
+    #[gpui::test]
+    fn window_menu_dispatch_and_validation_target_the_advertised_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{Context, FocusHandle, InteractiveElement, KeyBinding, Render, Window, div};
+        gpui::actions!(window_menu_tests, [Run]);
+
+        struct Pane {
+            key_context: &'static str,
+            focus: FocusHandle,
+            invocations: usize,
+        }
+
+        impl Render for Pane {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                cx: &mut Context<Self>,
+            ) -> impl crate::IntoElement {
+                div()
+                    .key_context(self.key_context)
+                    .track_focus(&self.focus)
+                    .on_action(cx.listener(|pane, _: &Run, _, _| pane.invocations += 1))
+            }
+        }
+
+        cx.update(|cx| {
+            cx.bind_keys([
+                KeyBinding::new("ctrl-a", Run, Some("First")),
+                KeyBinding::new("ctrl-b", Run, Some("Second")),
+            ])
+        });
+        let first = cx.add_window(|_, cx| Pane {
+            key_context: "First",
+            focus: cx.focus_handle(),
+            invocations: 0,
+        });
+        let second = cx.add_window(|_, cx| Pane {
+            key_context: "Second",
+            focus: cx.focus_handle(),
+            invocations: 0,
+        });
+        for handle in [first, second] {
+            handle
+                .update(cx, |pane, window, cx| {
+                    window.activate_window();
+                    pane.focus.focus(window, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+        }
+
+        let platform = cx.platform();
+        let mut validate = platform
+            .window_menu_command_state
+            .borrow_mut()
+            .take()
+            .unwrap();
+        assert_eq!(cx.read(|cx| cx.active_window()), Some(second.into()));
+        let state = validate(first.into(), &Run).unwrap();
+        assert!(state.enabled);
+        assert_eq!(state.binding.unwrap().keystrokes()[0].key(), "a");
+        let mut dispatch = platform.window_menu_action.borrow_mut().take().unwrap();
+        dispatch(first.into(), &Run);
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| first.read(cx).unwrap().invocations), 1);
+        assert_eq!(cx.read(|cx| second.read(cx).unwrap().invocations), 0);
     }
 
     #[gpui::test]

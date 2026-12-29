@@ -551,6 +551,16 @@ pub trait Platform: 'static {
     ) {
     }
 
+    /// Registers action dispatch for native menus associated with a particular window.
+    fn on_window_app_menu_action(&self, _callback: Box<dyn FnMut(AnyWindowHandle, &dyn Action)>) {}
+
+    /// Registers command validation for native menus associated with a particular window.
+    fn on_validate_window_app_menu_command(
+        &self,
+        _callback: Box<dyn FnMut(AnyWindowHandle, &dyn Action) -> Option<MenuCommandState>>,
+    ) {
+    }
+
     /// Platform-specific diagnostic state, for [`App::debug_state`].
     fn debug_state(&self) -> serde_json::Value {
         serde_json::Value::Null

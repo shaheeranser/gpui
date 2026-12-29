@@ -41,6 +41,15 @@ pub struct TestPlatform {
     active_window: Cell<Option<AnyWindowHandle>>,
     pub(crate) menu_command_state:
         RefCell<Option<Box<dyn FnMut(&dyn crate::Action) -> Option<crate::MenuCommandState>>>>,
+    #[cfg(test)]
+    pub(crate) window_menu_command_state: RefCell<
+        Option<
+            Box<dyn FnMut(AnyWindowHandle, &dyn crate::Action) -> Option<crate::MenuCommandState>>,
+        >,
+    >,
+    #[cfg(test)]
+    pub(crate) window_menu_action:
+        RefCell<Option<Box<dyn FnMut(AnyWindowHandle, &dyn crate::Action)>>>,
     displays: RefCell<Vec<TestDisplay>>,
     displays_changed_callback: RefCell<Option<Box<dyn FnMut()>>>,
     active_cursor: Mutex<CursorStyle>,
@@ -128,6 +137,10 @@ impl TestPlatform {
             windows: Default::default(),
             active_window: Default::default(),
             menu_command_state: Default::default(),
+            #[cfg(test)]
+            window_menu_command_state: Default::default(),
+            #[cfg(test)]
+            window_menu_action: Default::default(),
             expect_restart: Default::default(),
             clipboards: Default::default(),
             idle_sleep_prevention_count: Arc::new(AtomicUsize::new(0)),
@@ -377,6 +390,24 @@ impl Platform for TestPlatform {
         callback: Box<dyn FnMut(&dyn crate::Action) -> Option<crate::MenuCommandState>>,
     ) {
         self.menu_command_state.replace(Some(callback));
+    }
+
+    #[cfg(test)]
+    fn on_validate_window_app_menu_command(
+        &self,
+        callback: Box<
+            dyn FnMut(AnyWindowHandle, &dyn crate::Action) -> Option<crate::MenuCommandState>,
+        >,
+    ) {
+        self.window_menu_command_state.replace(Some(callback));
+    }
+
+    #[cfg(test)]
+    fn on_window_app_menu_action(
+        &self,
+        callback: Box<dyn FnMut(AnyWindowHandle, &dyn crate::Action)>,
+    ) {
+        self.window_menu_action.replace(Some(callback));
     }
 
     fn active_window(&self) -> Option<crate::AnyWindowHandle> {
