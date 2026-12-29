@@ -1,0 +1,6 @@
+{
+  "uuid": "gpui-menu-fixture@local",
+  "name": "GPUI Menu Fixture",
+  "description": "Shows one GPUI test application's D-Bus menu in the GNOME top bar.",
+  "shell-version": ["50"]
+}
