@@ -19,6 +19,7 @@ const CONTROL_XML = '<node><interface name="org.gpui.MenuFixture">' +
     '<method name="ShowDesktop"/>' +
     '<method name="Click"><arg name="x" type="i" direction="in"/><arg name="y" type="i" direction="in"/></method>' +
     '<method name="Move"><arg name="x" type="i" direction="in"/><arg name="y" type="i" direction="in"/></method>' +
+    '<method name="Frame"><arg name="png" type="ay" direction="out"/></method>' +
     '<method name="Capture"><arg name="filename" type="s" direction="in"/></method>' +
     '</interface></node>';
 
@@ -203,6 +204,20 @@ export default class GpuiMenuFixture extends Extension {
                 return GLib.SOURCE_REMOVE;
             });
         }));
+    }
+
+    FrameAsync(_args, invocation) {
+        const screenshot = new Shell.Screenshot();
+        const stream = Gio.MemoryOutputStream.new_resizable();
+        screenshot.screenshot(false, stream, (source, result) => {
+            try {
+                screenshot.screenshot_finish(result);
+                stream.close(null);
+                invocation.return_value(new GLib.Variant('(ay)', [stream.steal_as_bytes().get_data()]));
+            } catch (error) {
+                invocation.return_dbus_error(CONTROL_INTERFACE + '.Failed', error.message);
+            }
+        });
     }
 
     CaptureAsync([filename], invocation) {

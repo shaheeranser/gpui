@@ -45,3 +45,11 @@ panel Open File
 panel Activate 'New Tab'
 panel Capture "$state/tab.png"
 ```
+
+### Use the live GNOME window
+
+From a Wayland desktop with GTK 4 and PyGObject installed, run
+`bash "$fixtures/run-gnome.sh" --live "$gnome_demo"`. In the live window,
+click **File → New Window**, then **File → New Tab**. The tab should appear
+in Window 2. Try **File → Close Tab**, **File → Close Window**, and
+**View → Grid**. Closing the viewer stops the private session.

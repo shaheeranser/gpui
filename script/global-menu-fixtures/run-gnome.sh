@@ -2,10 +2,15 @@
 set -euo pipefail
 
 fixture=$(realpath "$(dirname "$0")")
-if [[ ${1:-} == --manual ]]; then
-    export GPUI_MENU_MANUAL=1
-    shift
-fi
+case ${1:-} in
+    --live)
+        exec python3 "$fixture/live-gnome.py" "${2:-/tmp/gpui-set-menus-gnome}"
+        ;;
+    --manual)
+        export GPUI_MENU_MANUAL=1
+        shift
+        ;;
+esac
 : "${1:?Pass the path to the patched set_menus binary}"
 demo=${1:-}
 if [[ ${GPUI_MENU_NESTED:-} != 1 ]]; then
@@ -90,6 +95,12 @@ dbus-monitor --address "$DBUS_SESSION_BUS_ADDRESS" "interface='com.canonical.dbu
 pids+=("$!")
 if [[ ${GPUI_MENU_MANUAL:-} == 1 ]]; then
     printf '%s\n' "$DBUS_SESSION_BUS_ADDRESS" > "$state/bus-address"
+    if [[ -n ${GPUI_MENU_STATE_FILE:-} ]]; then
+        control ShowDesktop
+        control Prepare
+        printf '%s\n' "$state" > "$GPUI_MENU_STATE_FILE.tmp"
+        mv -- "$GPUI_MENU_STATE_FILE.tmp" "$GPUI_MENU_STATE_FILE"
+    fi
     printf 'GNOME fixture ready. In another terminal, set state=%q\n' "$state"
     printf 'Screenshots and logs can go in %s. Press Ctrl+C here to stop.\n' "$evidence"
     wait -n "$demo_pid" "$shell_pid"
