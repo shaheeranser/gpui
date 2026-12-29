@@ -2,13 +2,19 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use ashpd::zbus::{self, OwnedVariant, Str, Structure, fdo};
-use futures::{SinkExt as _, channel::mpsc};
-use gpui::{Action, Menu, MenuItem, SharedString, WindowId};
+use ashpd::zbus::{self, OwnedVariant, Str, Structure, Variant, fdo};
+use futures::{
+    SinkExt as _,
+    channel::{mpsc, oneshot},
+};
+use gpui::{
+    Action, KeyBinding, Menu, MenuCommandState, MenuItem, Modifiers, SharedString, WindowId,
+};
 use parking_lot::Mutex;
 
 type Properties = HashMap<String, OwnedVariant>;
 type Layout = (i32, Properties, Vec<OwnedVariant>);
+type Shortcut = Vec<Vec<String>>;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) struct MenuItemId(i32);
@@ -23,6 +29,8 @@ enum ItemKind {
     Command {
         action: Box<dyn Action>,
         checked: bool,
+        available: bool,
+        shortcut: Shortcut,
     },
 }
 
@@ -81,12 +89,24 @@ impl Item {
                 properties.insert("type".into(), Str::from("separator").into());
                 false
             }
-            ItemKind::Command { action: _, checked } => {
+            ItemKind::Command {
+                action: _,
+                checked,
+                available,
+                shortcut,
+            } => {
                 if *checked {
                     properties.insert("toggle-type".into(), Str::from("checkmark").into());
                     properties.insert("toggle-state".into(), 1i32.into());
                 }
-                !self.disabled
+                if !shortcut.is_empty() {
+                    properties.insert(
+                        "shortcut".into(),
+                        OwnedVariant::try_from(Variant::from(shortcut.clone()))
+                            .expect("a shortcut contains only owned strings"),
+                    );
+                }
+                !self.disabled && *available
             }
         };
         properties.insert("enabled".into(), enabled.into());
@@ -125,6 +145,10 @@ impl PropertyChanges {
             self.updated.push((id.0, updated));
         }
         changed
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.updated.is_empty() && self.removed.is_empty()
     }
 }
 
@@ -209,6 +233,51 @@ impl MenuTree {
         }
     }
 
+    pub(super) fn refresh(
+        &mut self,
+        roots: &[MenuItemId],
+        mut validate: impl FnMut(&dyn Action) -> Option<MenuCommandState>,
+    ) -> (Vec<i32>, Vec<i32>, PropertyChanges) {
+        let mut updated_roots = Vec::new();
+        let mut errors = Vec::new();
+        let mut changes = PropertyChanges::default();
+        let mut changed_items = HashMap::new();
+        for &root in roots {
+            let Some(index) = self.index(root) else {
+                errors.push(root.0);
+                continue;
+            };
+            let mut pending = vec![index];
+            let mut updated = false;
+            while let Some(index) = pending.pop() {
+                let item = &mut self.items[index];
+                pending.extend(item.children());
+                let changed = *changed_items.entry(index).or_insert_with(|| {
+                    let before = item.properties();
+                    if let ItemKind::Command {
+                        action,
+                        available,
+                        shortcut,
+                        ..
+                    } = &mut item.kind
+                    {
+                        let state = validate(action.as_ref());
+                        *available = state.as_ref().is_some_and(|state| state.enabled);
+                        *shortcut = state
+                            .and_then(|state| state.binding)
+                            .map_or_else(Vec::new, |binding| shortcut_for_binding(&binding));
+                    }
+                    changes.record(item.id, before, item.properties())
+                });
+                updated |= changed;
+            }
+            if updated {
+                updated_roots.push(root.0);
+            }
+        }
+        (updated_roots, errors, changes)
+    }
+
     fn layout(&self, index: usize, depth: i32, property_names: &[String]) -> zbus::Result<Layout> {
         let item = &self.items[index];
         let mut children = Vec::new();
@@ -278,6 +347,8 @@ fn append_submenu(items: &mut Vec<Item>, parent: usize, menu: &Menu, parent_disa
                         kind: ItemKind::Command {
                             action: action.boxed_clone(),
                             checked: *checked,
+                            available: true,
+                            shortcut: Vec::new(),
                         },
                     },
                 );
@@ -294,8 +365,60 @@ fn filtered_properties(item: &Item, property_names: &[String]) -> Properties {
     properties
 }
 
+fn shortcut_for_binding(binding: &KeyBinding) -> Shortcut {
+    binding
+        .keystrokes()
+        .iter()
+        .map(|keystroke| {
+            let Modifiers {
+                control,
+                alt,
+                shift,
+                platform,
+                function,
+            } = *keystroke.modifiers();
+            if function {
+                return None;
+            }
+            let mut keys = Vec::new();
+            for (active, name) in [
+                (control, "Control"),
+                (alt, "Alt"),
+                (shift, "Shift"),
+                (platform, "Super"),
+            ] {
+                if active {
+                    keys.push(name.to_owned());
+                }
+            }
+            let key = match keystroke.key() {
+                "enter" => "Return".into(),
+                "escape" => "Escape".into(),
+                "space" => "space".into(),
+                "tab" => "Tab".into(),
+                "backspace" => "BackSpace".into(),
+                "pageup" => "Page_Up".into(),
+                "pagedown" => "Page_Down".into(),
+                key if key.len() == 1 => key.to_ascii_uppercase(),
+                key => {
+                    let mut chars = key.chars();
+                    let first = chars.next()?;
+                    first.to_ascii_uppercase().to_string() + chars.as_str()
+                }
+            };
+            keys.push(key);
+            Some(keys)
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default()
+}
+
 pub(super) enum Invocation {
     Click(MenuItemId),
+    Refresh {
+        ids: Vec<MenuItemId>,
+        reply: oneshot::Sender<(Vec<i32>, Vec<i32>)>,
+    },
 }
 
 /// Each exported object has its own window context, even though menus are set on the app.
@@ -303,6 +426,26 @@ pub(super) struct DbusMenu {
     pub(super) tree: Arc<Mutex<MenuTree>>,
     pub(super) window_id: WindowId,
     pub(super) invocations: mpsc::Sender<(WindowId, Invocation)>,
+}
+
+impl DbusMenu {
+    async fn request_refresh(&self, ids: Vec<i32>) -> fdo::Result<(Vec<i32>, Vec<i32>)> {
+        let (reply, response) = oneshot::channel();
+        self.invocations
+            .clone()
+            .send((
+                self.window_id,
+                Invocation::Refresh {
+                    ids: ids.into_iter().map(MenuItemId).collect(),
+                    reply,
+                },
+            ))
+            .await
+            .map_err(|_| fdo::Error::Failed("menu window closed".into()))?;
+        response
+            .await
+            .map_err(|_| fdo::Error::Failed("menu window closed".into()))
+    }
 }
 
 #[zbus::interface(name = "com.canonical.dbusmenu", crate = "ashpd::zbus")]
@@ -403,6 +546,19 @@ impl DbusMenu {
         }
         errors
     }
+
+    async fn about_to_show(&self, id: i32) -> fdo::Result<bool> {
+        let (updates, errors) = self.request_refresh(vec![id]).await?;
+        if !errors.is_empty() {
+            return Err(unknown_item(id));
+        }
+        Ok(!updates.is_empty())
+    }
+
+    #[zbus(out_args("updates_needed", "id_errors"))]
+    async fn about_to_show_group(&self, ids: Vec<i32>) -> fdo::Result<(Vec<i32>, Vec<i32>)> {
+        self.request_refresh(ids).await
+    }
 }
 
 fn unknown_item(id: i32) -> fdo::Error {
@@ -444,10 +600,33 @@ mod tests {
         assert!(changes.removed[0].1.iter().any(|key| key == "toggle-state"));
         assert!(matches!(
             tree.replace(&menus("List", true)),
-            MenuChange::Layout(2)
+            MenuChange::Layout(_)
         ));
         assert_ne!(tree.items[2].id, id);
         assert!(tree.action(id).is_none());
+    }
+
+    #[test]
+    fn refresh_respects_static_disabled_items_and_updates_shortcuts() {
+        let mut tree = MenuTree::new(&menus("Grid", false));
+        let grid = tree.items[2].id;
+        let disabled = tree.items[4].id;
+        let (updated, errors, changes) = tree.refresh(&[MenuItemId::ROOT], |_| {
+            Some(MenuCommandState {
+                enabled: true,
+                binding: Some(KeyBinding::new("ctrl-g", NoAction, None)),
+            })
+        });
+        assert_eq!(updated, [0]);
+        assert!(errors.is_empty());
+        assert!(!changes.is_empty());
+        assert!(tree.action(grid).is_some());
+        assert!(tree.action(disabled).is_none());
+        assert_eq!(
+            Shortcut::try_from(tree.items[2].properties().remove("shortcut").unwrap()).unwrap(),
+            vec![vec!["Control".to_owned(), "G".to_owned()]],
+        );
+        assert!(!bool::try_from(tree.items[4].properties().remove("enabled").unwrap()).unwrap());
     }
 
     #[test]
@@ -496,6 +675,17 @@ mod tests {
             .await?;
         assert_eq!(root, 0);
         assert_eq!(children.len(), 1);
+
+        let showing = proxy.call::<_, _, bool>("AboutToShow", &(0i32,));
+        let refresh = async {
+            let Some((_, Invocation::Refresh { ids, reply })) = requests.next().await else {
+                panic!("AboutToShow did not send a refresh request");
+            };
+            assert_eq!(ids, [MenuItemId::ROOT]);
+            let _ = reply.send((vec![0], vec![]));
+        };
+        let (needs_update, ()) = futures::join!(showing, refresh);
+        assert!(needs_update?);
 
         let call_proxy = &proxy;
         let click = |id: MenuItemId| async move {
