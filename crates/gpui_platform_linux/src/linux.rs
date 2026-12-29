@@ -1,4 +1,4 @@
-#[cfg(all(test, feature = "wayland"))]
+#[cfg(feature = "wayland")]
 mod dbus_menu;
 #[cfg(all(test, any(feature = "wayland", feature = "x11")))]
 mod dbus_test;

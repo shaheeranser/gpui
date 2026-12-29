@@ -2,19 +2,29 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use ashpd::zbus::{self, OwnedVariant, Str, Structure, Variant, fdo};
+use ashpd::zbus::{self, OwnedVariant, Str, Structure, Variant, fdo, object_server::SignalEmitter};
 use futures::{
     SinkExt as _,
     channel::{mpsc, oneshot},
 };
 use gpui::{
-    Action, KeyBinding, Menu, MenuCommandState, MenuItem, Modifiers, SharedString, WindowId,
+    Action, AnyWindowHandle, KeyBinding, Menu, MenuCommandState, MenuItem, Modifiers, SharedString,
+    WindowId,
 };
 use parking_lot::Mutex;
 
 type Properties = HashMap<String, OwnedVariant>;
 type Layout = (i32, Properties, Vec<OwnedVariant>);
 type Shortcut = Vec<Vec<String>>;
+
+#[derive(Default)]
+pub(super) struct AppMenus {
+    pub(super) menus: Vec<Menu>,
+    pub(super) will_open: Option<Box<dyn FnMut()>>,
+    pub(super) validate:
+        Option<Box<dyn FnMut(AnyWindowHandle, &dyn Action) -> Option<MenuCommandState>>>,
+    pub(super) dispatch: Option<Box<dyn FnMut(AnyWindowHandle, &dyn Action)>>,
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) struct MenuItemId(i32);
@@ -446,6 +456,19 @@ impl DbusMenu {
             .await
             .map_err(|_| fdo::Error::Failed("menu window closed".into()))
     }
+
+    pub(super) async fn send_change(
+        emitter: &SignalEmitter<'_>,
+        change: MenuChange,
+    ) -> zbus::Result<()> {
+        match change {
+            MenuChange::Layout(revision) => Self::layout_updated(emitter, revision, 0).await,
+            MenuChange::Properties(changes) if !changes.is_empty() => {
+                Self::items_properties_updated(emitter, changes.updated, changes.removed).await
+            }
+            MenuChange::Properties(_) => Ok(()),
+        }
+    }
 }
 
 #[zbus::interface(name = "com.canonical.dbusmenu", crate = "ashpd::zbus")]
@@ -559,6 +582,20 @@ impl DbusMenu {
     async fn about_to_show_group(&self, ids: Vec<i32>) -> fdo::Result<(Vec<i32>, Vec<i32>)> {
         self.request_refresh(ids).await
     }
+
+    #[zbus(signal)]
+    async fn layout_updated(
+        emitter: &SignalEmitter<'_>,
+        revision: u32,
+        parent: i32,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn items_properties_updated(
+        emitter: &SignalEmitter<'_>,
+        updated: Vec<(i32, Properties)>,
+        removed: Vec<(i32, Vec<String>)>,
+    ) -> zbus::Result<()>;
 }
 
 fn unknown_item(id: i32) -> fdo::Error {

@@ -1,3 +1,4 @@
+mod app_menu;
 mod client;
 mod clipboard;
 mod cursor;

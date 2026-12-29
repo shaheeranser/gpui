@@ -27,6 +27,8 @@ use xkbcommon::xkb::{self, Keycode, Keysym, State};
 use crate::linux::{
     Backend, DisplayConnection, LinuxDispatcher, PriorityQueueCalloopReceiver, select_backend,
 };
+#[cfg(feature = "wayland")]
+use gpui::{Action, Keymap, Menu, MenuCommandState};
 use gpui::{
     ActivityGuard, AnyWindowHandle, ClipboardImagePreferences, ClipboardItem, ClipboardKind,
     CursorStyle, ForegroundExecutor, GraphicalEnvironment, HeadlessWindows, PathPromptOptions,
@@ -92,6 +94,8 @@ pub(crate) struct LinuxCommon {
     pub(crate) button_layout: WindowButtonLayout,
     pub(crate) text_scale_factor: f32,
     pub(crate) callbacks: PlatformHandlers,
+    #[cfg(feature = "wayland")]
+    pub(super) app_menus: crate::linux::dbus_menu::AppMenus,
     pub(crate) signal: LoopSignal,
     app_id: Option<String>,
     app_name: Option<String>,
@@ -144,6 +148,8 @@ impl LinuxCommon {
             button_layout: WindowButtonLayout::linux_default(),
             text_scale_factor: 1.0,
             callbacks,
+            #[cfg(feature = "wayland")]
+            app_menus: Default::default(),
             signal,
             app_id: None,
             app_name: None,
@@ -984,6 +990,32 @@ impl Platform for LinuxPlatform {
         self.with_common(|common| {
             common.callbacks.reopen = Some(callback);
         });
+    }
+
+    #[cfg(feature = "wayland")]
+    fn install_menus(&self, menus: &[Menu], _keymap: &Keymap) {
+        self.with_common(|common| common.app_menus.menus = menus.to_vec());
+        if let DisplayConnection::Wayland(connection) = &*self.connection.borrow() {
+            connection.install_menus(menus);
+        }
+    }
+
+    #[cfg(feature = "wayland")]
+    fn on_will_open_app_menu(&self, callback: Box<dyn FnMut()>) {
+        self.with_common(|common| common.app_menus.will_open = Some(callback));
+    }
+
+    #[cfg(feature = "wayland")]
+    fn on_window_app_menu_action(&self, callback: Box<dyn FnMut(AnyWindowHandle, &dyn Action)>) {
+        self.with_common(|common| common.app_menus.dispatch = Some(callback));
+    }
+
+    #[cfg(feature = "wayland")]
+    fn on_validate_window_app_menu_command(
+        &self,
+        callback: Box<dyn FnMut(AnyWindowHandle, &dyn Action) -> Option<MenuCommandState>>,
+    ) {
+        self.with_common(|common| common.app_menus.validate = Some(callback));
     }
 
     fn on_system_sleep(&self, callback: Box<dyn FnMut()>) {

@@ -32,7 +32,8 @@ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
 use crate::linux::wayland::{
-    display::WaylandDisplay, serial::SerialKind, toplevel_icon::set_toplevel_icon,
+    app_menu::WindowMenuRegistration, display::WaylandDisplay, serial::SerialKind,
+    toplevel_icon::set_toplevel_icon,
 };
 use crate::linux::{
     Globals, ImeInput, Output, PendingActivation, WaylandClientStatePtr, get_window,
@@ -114,6 +115,7 @@ pub(super) struct WaylandWindowState {
     app_id: Option<String>,
     appearance: WindowAppearance,
     kde_blur: Option<org_kde_kwin_blur::OrgKdeKwinBlur>,
+    app_menu: Option<WindowMenuRegistration>,
     background_effects: Option<ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1>,
     viewport: Option<wp_viewport::WpViewport>,
     outputs: FxHashMap<ObjectId, Output>,
@@ -679,6 +681,7 @@ impl WaylandWindowState {
             title: title.to_string(),
             app_id: options.app_id,
             kde_blur: None,
+            app_menu: None,
             background_effects: None,
             viewport,
             globals,
@@ -812,6 +815,7 @@ impl Drop for WaylandWindow {
         let client = state.client.clone();
 
         state.renderer.take();
+        state.app_menu.take();
 
         // Destroy blur first, this has no dependencies.
         if let Some(blur) = &state.kde_blur {
@@ -856,6 +860,10 @@ impl Drop for WaylandWindow {
 }
 
 impl WaylandWindow {
+    pub(super) fn set_app_menu(&self, registration: WindowMenuRegistration) {
+        self.borrow_mut().app_menu = Some(registration);
+    }
+
     fn borrow(&self) -> Ref<'_, WaylandWindowState> {
         self.0.state.borrow()
     }
